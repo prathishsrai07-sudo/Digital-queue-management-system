@@ -47,7 +47,11 @@ export default function CheckTokenScreen({ onBack }) {
       setError(checkErr.message || 'Unable to check tokens right now.');
       setResults([]);
     } else {
-      setResults(data || []);
+      // Strictly filter out any tokens that have already been consulted (completed) or cancelled
+      const activeOnly = (data || []).filter(
+        (t) => t.status !== 'completed' && t.status !== 'cancelled'
+      );
+      setResults(activeOnly);
     }
   };
 
@@ -145,6 +149,10 @@ function TokenResult({ record }) {
   const isDocUnavail = doctorAvail === 'unavailable';
   const isDocOnBreak = doctorAvail === 'on_break';
   const status      = record.status || 'waiting';
+  // Redundant safety guard: do not render completed/cancelled tokens
+  if (status === 'completed' || status === 'cancelled') {
+    return null;
+  }
 
   // Compute adaptive estimated time window based on queue position
   const queuePos = record.queue_position ?? record.positionIndex ?? 0;

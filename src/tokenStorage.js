@@ -125,3 +125,32 @@ export function getTokensByMobile(rawMobile) {
   const mobile = normalizeMobile(rawMobile);
   return getAllTokens().filter((t) => t.mobile === mobile);
 }
+
+// ── Remove a token by id or token number (e.g. when completed/cancelled) ─────
+export function removeTokenFromStorage(tokenNumberOrId) {
+  try {
+    if (typeof window === 'undefined') return;
+    const existing = getAllTokens();
+    const filtered = existing.filter(
+      (t) => t.tokenNumber !== tokenNumberOrId &&
+             t.token_number !== tokenNumberOrId &&
+             t.id !== tokenNumberOrId
+    );
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+  } catch (e) {}
+}
+
+// ── Update a token's status/fields in localStorage ───────────────────────────
+export function updateTokenInStorage(tokenNumberOrId, updates) {
+  try {
+    if (typeof window === 'undefined') return;
+    const existing = getAllTokens();
+    const updated = existing.map((t) => {
+      if (t.tokenNumber === tokenNumberOrId || t.token_number === tokenNumberOrId || t.id === tokenNumberOrId) {
+        return { ...t, ...updates };
+      }
+      return t;
+    });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+  } catch (e) {}
+}

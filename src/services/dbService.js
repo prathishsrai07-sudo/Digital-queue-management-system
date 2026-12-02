@@ -30,7 +30,9 @@ import { supabase, isSupabaseReady } from '../lib/supabase';
 // Mock data imports — used while isSupabaseReady is false
 import { CLINICS }                             from '../mockData';
 import { saveToken as saveTokenToStorage,
-         getTokensByMobile }                   from '../tokenStorage';
+         getTokensByMobile,
+         removeTokenFromStorage,
+         updateTokenInStorage }                from '../tokenStorage';
 import {
   getQueue,
   saveQueue,
@@ -903,6 +905,7 @@ export async function createToken({ patient, clinic, doctor, tokenNumber }) {
  * getActiveTokensByMobile(mobile)
  * Returns all active tokens for a patient's mobile number.
  * Used by the "Check Token" screen.
+ * Strictly excludes completed and cancelled tokens.
  */
 export async function getActiveTokensByMobile(mobile) {
   const cleanMobile = (mobile || '').replace(/\s+/g, '').trim();
@@ -910,57 +913,79 @@ export async function getActiveTokensByMobile(mobile) {
 
   const lookups = await getClinicDoctorLookup();
   let rawRemote = [];
+  let remoteSuccess = false;
 
   if (isSupabaseReady) {
-    const { data, error } = await supabase.rpc('check_token_by_mobile', {
-      p_mobile: cleanMobile,
-    });
+    try {
+      const { data, error } = await supabase.rpc('check_token_by_mobile', {
+        p_mobile: cleanMobile,
+      });
 
-    if (error) {
-      console.error('[dbService] check_token_by_mobile RPC error:', error);
-    } else if (Array.isArray(data)) {
-      rawRemote = data;
+      if (error) {
+        console.error('[dbService] check_token_by_mobile RPC error:', error);
+      } else if (Array.isArray(data)) {
+        rawRemote = data;
+        remoteSuccess = true;
+      }
+    } catch (e) {
+      console.error('[dbService] check_token_by_mobile exception:', e);
     }
   }
 
-  // Normalize remote tokens
-  const normalizedList = rawRemote.map(t => normalizeTokenRecord(t, lookups));
+  // Normalize remote tokens and strictly filter out any completed or cancelled tokens
+  const normalizedList = rawRemote
+    .map(t => normalizeTokenRecord(t, lookups))
+    .filter(t => t.status !== 'completed' && t.status !== 'cancelled');
 
-  // Merge in local tokens from localStorage (for offline/fallback bookings)
-  const localTokens = getTokensByMobile(cleanMobile);
-  for (const lt of localTokens) {
-    const num = lt.tokenNumber || lt.token_number;
-    const existingIndex = normalizedList.findIndex(r => r.token_number === num || r.tokenNumber === num);
-    const normalizedLocal = normalizeTokenRecord(lt, lookups);
+  // If remote lookup succeeded, clean up any stale completed records in local storage
+  if (remoteSuccess) {
+    const localTokens = getTokensByMobile(cleanMobile);
+    for (const lt of localTokens) {
+      const num = lt.tokenNumber || lt.token_number;
+      const isActiveInRemote = normalizedList.some(r => r.token_number === num || r.tokenNumber === num);
+      if (!isActiveInRemote && (lt.status === 'completed' || lt.status === 'cancelled')) {
+        removeTokenFromStorage(num);
+      }
+    }
+  } else {
+    // Only fall back to local storage if remote failed/offline
+    const localTokens = getTokensByMobile(cleanMobile);
+    for (const lt of localTokens) {
+      if (lt.status === 'completed' || lt.status === 'cancelled') continue;
+      const num = lt.tokenNumber || lt.token_number;
+      const existingIndex = normalizedList.findIndex(r => r.token_number === num || r.tokenNumber === num);
+      const normalizedLocal = normalizeTokenRecord(lt, lookups);
 
-    if (existingIndex >= 0) {
-      // Merge: preserve remote status/position but fill missing fields from local
-      normalizedList[existingIndex] = {
-        ...normalizedLocal,
-        ...normalizedList[existingIndex],
-        clinic_place: normalizedList[existingIndex].clinic_place || normalizedLocal.clinic_place,
-        clinicPlace: normalizedList[existingIndex].clinicPlace || normalizedLocal.clinicPlace,
-        place: normalizedList[existingIndex].place || normalizedLocal.place,
-        clinic_mobile: normalizedList[existingIndex].clinic_mobile || normalizedLocal.clinic_mobile,
-        clinicMobile: normalizedList[existingIndex].clinicMobile || normalizedLocal.clinicMobile,
-        doctor_name: normalizedList[existingIndex].doctor_name || normalizedLocal.doctor_name,
-        doctorName: normalizedList[existingIndex].doctorName || normalizedLocal.doctorName,
-        doctor_spec: normalizedList[existingIndex].doctor_spec || normalizedLocal.doctor_spec,
-        doctorSpec: normalizedList[existingIndex].doctorSpec || normalizedLocal.doctorSpec,
-        specialization: normalizedList[existingIndex].specialization || normalizedLocal.specialization,
-        doctor_availability: normalizedLocal.doctor_availability === 'unavailable' || normalizedLocal.doctor_availability === 'on_break'
-          ? normalizedLocal.doctor_availability
-          : normalizedList[existingIndex].doctor_availability,
-        doctorAvailability: normalizedLocal.doctorAvailability === 'unavailable' || normalizedLocal.doctorAvailability === 'on_break'
-          ? normalizedLocal.doctorAvailability
-          : normalizedList[existingIndex].doctorAvailability,
-      };
-    } else {
-      normalizedList.push(normalizedLocal);
+      if (existingIndex >= 0) {
+        normalizedList[existingIndex] = {
+          ...normalizedLocal,
+          ...normalizedList[existingIndex],
+          clinic_place: normalizedList[existingIndex].clinic_place || normalizedLocal.clinic_place,
+          clinicPlace: normalizedList[existingIndex].clinicPlace || normalizedLocal.clinicPlace,
+          place: normalizedList[existingIndex].place || normalizedLocal.place,
+          clinic_mobile: normalizedList[existingIndex].clinic_mobile || normalizedLocal.clinic_mobile,
+          clinicMobile: normalizedList[existingIndex].clinicMobile || normalizedLocal.clinicMobile,
+          doctor_name: normalizedList[existingIndex].doctor_name || normalizedLocal.doctor_name,
+          doctorName: normalizedList[existingIndex].doctorName || normalizedLocal.doctorName,
+          doctor_spec: normalizedList[existingIndex].doctor_spec || normalizedLocal.doctor_spec,
+          doctorSpec: normalizedList[existingIndex].doctorSpec || normalizedLocal.doctorSpec,
+          specialization: normalizedList[existingIndex].specialization || normalizedLocal.specialization,
+          doctor_availability: normalizedLocal.doctor_availability === 'unavailable' || normalizedLocal.doctor_availability === 'on_break'
+            ? normalizedLocal.doctor_availability
+            : normalizedList[existingIndex].doctor_availability,
+          doctorAvailability: normalizedLocal.doctorAvailability === 'unavailable' || normalizedLocal.doctorAvailability === 'on_break'
+            ? normalizedLocal.doctorAvailability
+            : normalizedList[existingIndex].doctorAvailability,
+        };
+      } else {
+        normalizedList.push(normalizedLocal);
+      }
     }
   }
 
-  return ok(normalizedList);
+  // Strict final guard: guarantee completed and cancelled tokens are NEVER returned
+  const activeOnly = normalizedList.filter(t => t.status !== 'completed' && t.status !== 'cancelled');
+  return ok(activeOnly);
 }
 
 // Alias for callers using checkTokenByMobile
@@ -1368,6 +1393,8 @@ export async function doctorLogout() {
  * getLiveDoctorQueue({ clinicId, doctorId })
  * Retrieves the live queue of active tokens (waiting, called, consulting)
  * plus today's skipped and no_show tokens strictly for this doctor.
+ * Tries the doctor_get_live_queue SECURITY DEFINER RPC first for reliable
+ * access across all doctor authentication types, falling back to direct table query.
  */
 export async function getLiveDoctorQueue({ clinicId, doctorId }) {
   if (isSupabaseReady) {
@@ -1377,7 +1404,48 @@ export async function getLiveDoctorQueue({ clinicId, doctorId }) {
         return ok([]);
       }
 
-      // Query active queue tokens directly for this doctor
+      const isToday = (dateStr) => {
+        if (!dateStr) return true;
+        const d = new Date(dateStr);
+        const now = new Date();
+        return d.toDateString() === now.toDateString();
+      };
+
+      // 1. Try SECURITY DEFINER RPC first (works reliably across all doctor auth session types)
+      try {
+        const { data: rpcData, error: rpcError } = await supabase.rpc('doctor_get_live_queue', {
+          p_clinic_id: clinicId,
+          p_doctor_id: doctorId,
+        });
+
+        if (!rpcError && Array.isArray(rpcData)) {
+          const formatted = rpcData
+            .filter((t) => {
+              if (['waiting', 'called', 'consulting'].includes(t.status)) return true;
+              return isToday(t.booked_date) || isToday(t.skipped_at) || isToday(t.booked_at);
+            })
+            .map((t) => ({
+              id: t.id,
+              tokenNumber: t.token_number,
+              bookingType: t.booking_type === 'phone' ? 'Phone' : 'Online',
+              status: t.status,
+              patientName: t.patients?.name || t.patient_name || 'Patient',
+              mobile: (t.patients?.mobile === '9999999999' || t.mobile === '9999999999') ? '' : (t.patients?.mobile || t.mobile || ''),
+              place: t.patients?.place || t.place || '',
+              bookedAt: t.booked_at,
+              calledAt: t.called_at,
+              startedAt: t.consultation_started_at,
+              skippedAt: t.skipped_at,
+              bookedDate: t.booked_date,
+            }));
+
+          return ok(formatted);
+        }
+      } catch (rpcEx) {
+        console.warn('[dbService] doctor_get_live_queue RPC attempt notice:', rpcEx);
+      }
+
+      // 2. Direct table query fallback (succeeds if table RLS policies are applied)
       let query = supabase
         .from('tokens')
         .select(`
@@ -1405,16 +1473,9 @@ export async function getLiveDoctorQueue({ clinicId, doctorId }) {
 
       const { data, error } = await query;
       if (error) {
-        console.warn('[dbService] getLiveDoctorQueue query notice:', error.message);
+        console.warn('[dbService] getLiveDoctorQueue direct query notice:', error.message);
         return ok([]);
       }
-
-      const isToday = (dateStr) => {
-        if (!dateStr) return true;
-        const d = new Date(dateStr);
-        const now = new Date();
-        return d.toDateString() === now.toDateString();
-      };
 
       const formatted = (data || [])
         .filter((t) => {
@@ -1454,6 +1515,16 @@ export async function getLiveDoctorQueue({ clinicId, doctorId }) {
  */
 export async function callPatientToken(tokenId) {
   if (isSupabaseReady) {
+    // 1. Try RPC doctor_update_token_status (SECURITY DEFINER)
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('doctor_update_token_status', {
+        p_token_id: tokenId,
+        p_status: 'called',
+      });
+      if (!rpcErr && rpcData) return ok(rpcData);
+    } catch (e) {}
+
+    // 2. Direct table update fallback
     const { data, error } = await supabase
       .from('tokens')
       .update({
@@ -1476,6 +1547,16 @@ export async function callPatientToken(tokenId) {
  */
 export async function startConsultationToken(tokenId) {
   if (isSupabaseReady) {
+    // 1. Try RPC doctor_update_token_status (SECURITY DEFINER)
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('doctor_update_token_status', {
+        p_token_id: tokenId,
+        p_status: 'consulting',
+      });
+      if (!rpcErr && rpcData) return ok(rpcData);
+    } catch (e) {}
+
+    // 2. Direct table update fallback
     const { data, error } = await supabase
       .from('tokens')
       .update({
@@ -1498,6 +1579,19 @@ export async function startConsultationToken(tokenId) {
  */
 export async function completePatientToken(tokenId) {
   if (isSupabaseReady) {
+    // 1. Try RPC doctor_update_token_status (SECURITY DEFINER)
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('doctor_update_token_status', {
+        p_token_id: tokenId,
+        p_status: 'completed',
+      });
+      if (!rpcErr && rpcData) {
+        removeTokenFromStorage(tokenId);
+        return ok(rpcData);
+      }
+    } catch (e) {}
+
+    // 2. Direct table update fallback
     const { data, error } = await supabase
       .from('tokens')
       .update({
@@ -1509,6 +1603,7 @@ export async function completePatientToken(tokenId) {
       .maybeSingle();
 
     if (error) return fail(error.message);
+    removeTokenFromStorage(tokenId);
     return ok(data);
   }
   return fail('Supabase not ready');
@@ -1522,6 +1617,17 @@ export async function skipPatientToken(tokenId, reason = 'skipped') {
   if (isSupabaseReady) {
     const statusVal = reason === 'no_show' ? 'no_show' : 'skipped';
 
+    // 1. Try RPC doctor_update_token_status (SECURITY DEFINER)
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('doctor_update_token_status', {
+        p_token_id: tokenId,
+        p_status: statusVal,
+        p_reason: statusVal,
+      });
+      if (!rpcErr && rpcData) return ok(rpcData);
+    } catch (e) {}
+
+    // 2. Direct table update fallback
     const { data, error } = await supabase
       .from('tokens')
       .update({
@@ -1544,6 +1650,16 @@ export async function skipPatientToken(tokenId, reason = 'skipped') {
  */
 export async function restorePatientToken(tokenId) {
   if (isSupabaseReady) {
+    // 1. Try RPC doctor_update_token_status (SECURITY DEFINER)
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('doctor_update_token_status', {
+        p_token_id: tokenId,
+        p_status: 'waiting',
+      });
+      if (!rpcErr && rpcData) return ok(rpcData);
+    } catch (e) {}
+
+    // 2. Direct table update fallback
     const { data, error } = await supabase
       .from('tokens')
       .update({
@@ -1637,9 +1753,22 @@ function syncCachedDoctorAvailability(doctorId, availability) {
 /**
  * getDoctorStatsToday(clinicId, doctorId)
  * Returns the count of patients served/completed today.
+ * Tries the doctor_get_stats_today SECURITY DEFINER RPC first, falling back to direct table query.
  */
 export async function getDoctorStatsToday(clinicId, doctorId) {
   if (isSupabaseReady) {
+    // 1. Try RPC doctor_get_stats_today (SECURITY DEFINER)
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('doctor_get_stats_today', {
+        p_clinic_id: clinicId,
+        p_doctor_id: doctorId,
+      });
+      if (!rpcErr && rpcData && typeof rpcData.servedToday !== 'undefined') {
+        return ok({ servedToday: rpcData.servedToday || 0 });
+      }
+    } catch (e) {}
+
+    // 2. Direct table query fallback
     const today = (new Date()).toISOString().split('T')[0];
     const { count, error } = await supabase
       .from('tokens')
