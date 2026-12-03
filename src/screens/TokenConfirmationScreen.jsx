@@ -10,13 +10,16 @@
  */
 import { CheckCircle2, Clock, Phone, UserCircle, Hash, Sparkles, AlertCircle } from 'lucide-react';
 import Button from '../components/Button';
-import { getEstimatedTimeRange } from '../mockData';
-
-const MOCK_POSITION = 4;
+import { getTokenEstimatedTimeRange } from '../mockData';
 
 export default function TokenConfirmationScreen({ token, patient, onDone }) {
-  const timeRange = getEstimatedTimeRange(MOCK_POSITION);
-  const doctorAvail = token.doctor?.availability || token.doctorAvailability;
+  const doctorAvail = String(
+    token.doctor?.availability ||
+    token.doctorAvailability ||
+    token.doctor_availability ||
+    'available'
+  ).toLowerCase();
+  const timeRange = getTokenEstimatedTimeRange(token);
   const isUnavail = doctorAvail === 'unavailable';
   const isOnBreak = doctorAvail === 'on_break';
 

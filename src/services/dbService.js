@@ -175,49 +175,34 @@ export async function getClinics() {
 
       const mergedMap = new Map();
 
+      const formatClinicDoctor = (d) => ({
+        id: d.id,
+        name: d.name,
+        specialisation: d.specialisation || d.specialization || 'General',
+        specialization: d.specialisation || d.specialization || 'General',
+        availability: d.availability || 'available',
+        averageConsultationMinutes: Number(d.average_consultation_minutes ?? d.averageConsultationMinutes) || 10,
+        dutyStart: d.duty_start ? String(d.duty_start).slice(0, 5) : (d.dutyStart || '09:00'),
+        dutyEnd: d.duty_end ? String(d.duty_end).slice(0, 5) : (d.dutyEnd || '17:00'),
+        workingDays: d.working_days || d.workingDays || ALL_WEEKDAYS,
+      });
+
       // 1. From RPC
       clinicRpcDocs.forEach(d => {
-        mergedMap.set(d.id, {
-          id: d.id,
-          name: d.name,
-          specialisation: d.specialisation || d.specialization || 'General',
-          specialization: d.specialisation || d.specialization || 'General',
-          availability: d.availability || 'available',
-          dutyStart: d.duty_start ? d.duty_start.slice(0, 5) : '09:00',
-          dutyEnd: d.duty_end ? d.duty_end.slice(0, 5) : '17:00',
-          workingDays: d.working_days || ALL_WEEKDAYS,
-        });
+        mergedMap.set(d.id, formatClinicDoctor(d));
       });
 
       // 2. From direct doctors table
       clinicDirectDocs.forEach(d => {
         if (!mergedMap.has(d.id)) {
-          mergedMap.set(d.id, {
-            id: d.id,
-            name: d.name,
-            specialisation: d.specialization || d.specialisation || 'General',
-            specialization: d.specialization || d.specialisation || 'General',
-            availability: d.availability || 'available',
-            dutyStart: d.duty_start ? d.duty_start.slice(0, 5) : '09:00',
-            dutyEnd: d.duty_end ? d.duty_end.slice(0, 5) : '17:00',
-            workingDays: d.working_days || ALL_WEEKDAYS,
-          });
+          mergedMap.set(d.id, formatClinicDoctor(d));
         }
       });
 
       // 3. From session cache
       sessionClinicDocs.forEach(d => {
         if (!mergedMap.has(d.id)) {
-          mergedMap.set(d.id, {
-            id: d.id,
-            name: d.name,
-            specialisation: d.specialization || d.specialisation || 'General',
-            specialization: d.specialization || d.specialisation || 'General',
-            availability: d.availability || 'available',
-            dutyStart: d.duty_start ? d.duty_start.slice(0, 5) : '09:00',
-            dutyEnd: d.duty_end ? d.duty_end.slice(0, 5) : '17:00',
-            workingDays: d.working_days || ALL_WEEKDAYS,
-          });
+          mergedMap.set(d.id, formatClinicDoctor(d));
         }
       });
 
@@ -745,7 +730,25 @@ function normalizeTokenRecord(raw, lookups) {
                        matchedDoc?.clinicMobile ||
                        '';
 
-  const queuePos = raw.queue_position ?? raw.positionIndex ?? 1;
+  const queuePos = Math.max(0, Number(raw.queue_position ?? raw.positionIndex ?? 0) || 0);
+  const activeConsulting = Boolean(raw.activeConsulting ?? raw.active_consulting ?? false);
+  const avgConsultationMinutes = Number(
+    raw.averageConsultationMinutes ??
+    raw.average_consultation_minutes ??
+    raw.doctor?.averageConsultationMinutes ??
+    raw.doctor?.average_consultation_minutes ??
+    matchedDoc?.averageConsultationMinutes ??
+    matchedDoc?.average_consultation_minutes ??
+    10
+  ) || 10;
+  const dutyStart =
+    raw.dutyStart ||
+    raw.duty_start ||
+    raw.doctor?.dutyStart ||
+    raw.doctor?.duty_start ||
+    matchedDoc?.dutyStart ||
+    matchedDoc?.duty_start ||
+    '09:00';
 
   return {
     id: raw.id || tokenNumber,
@@ -788,12 +791,19 @@ function normalizeTokenRecord(raw, lookups) {
     doctor_availability: doctorAvailability,
     doctorAvailability,
     availability: doctorAvailability,
+    averageConsultationMinutes: avgConsultationMinutes,
+    average_consultation_minutes: avgConsultationMinutes,
+    dutyStart,
+    duty_start: dutyStart,
+    activeConsulting,
     doctor: {
       id: doctorId,
       name: doctorName,
       specialization: doctorSpec,
       specialisation: doctorSpec,
       availability: doctorAvailability,
+      averageConsultationMinutes: avgConsultationMinutes,
+      dutyStart,
     },
 
     queue_position: queuePos,
@@ -802,24 +812,54 @@ function normalizeTokenRecord(raw, lookups) {
 }
 
 /**
+ * Checks which doctors currently have an active 'consulting' or 'called' token.
+ */
+async function getActiveConsultingDoctorIds(doctorIds = []) {
+  const uniqueIds = Array.from(new Set((doctorIds || []).filter(Boolean)));
+  const activeSet = new Set();
+  if (!isSupabaseReady || uniqueIds.length === 0) return activeSet;
+
+  try {
+    const { data, error } = await supabase
+      .from('tokens')
+      .select('doctor_id')
+      .in('doctor_id', uniqueIds)
+      .in('status', ['consulting', 'called']);
+
+    if (!error && Array.isArray(data)) {
+      data.forEach((row) => {
+        if (row?.doctor_id) activeSet.add(row.doctor_id);
+      });
+    }
+  } catch (e) {
+    // Non-blocking best-effort enrichment
+  }
+  return activeSet;
+}
+
+/**
  * bookPatientToken({ patient, clinic, doctor })
  * Calls Supabase RPC book_token(p_patient_name, p_mobile, p_place, p_clinic_id, p_doctor_id)
- * Atomically generates token and stores patient & visit record.
+ * Atomically generates token, then fetches exact check_token_by_mobile queue state
+ * so Booking Confirmation and Check Token display the exact same time window.
  */
 export async function bookPatientToken({ patient, clinic, doctor }) {
   if (!patient || !clinic || !doctor) {
     return fail('Missing booking information.');
   }
 
+  const cleanMobile = patient.mobile.replace(/\s+/g, '').trim();
   const docAvail = doctor.availability || doctor.doctor_availability || doctor.doctorAvailability || 'unavailable';
   const docSpec  = doctor.specialisation || doctor.specialization || doctor.doctor_spec || doctor.doctorSpec || '';
+  const docAvg   = Number(doctor.averageConsultationMinutes ?? doctor.average_consultation_minutes) || 10;
+  const docDuty  = doctor.dutyStart || doctor.duty_start || '09:00';
   const clinicP  = clinic.place || clinic.clinicPlace || clinic.clinic_place || '';
   const clinicM  = clinic.mobile || clinic.clinicMobile || clinic.clinic_mobile || '';
 
   if (isSupabaseReady) {
     const { data, error } = await supabase.rpc('book_token', {
       p_patient_name: patient.name.trim(),
-      p_mobile: patient.mobile.replace(/\s+/g, '').trim(),
+      p_mobile: cleanMobile,
       p_place: (patient.place || '').trim(),
       p_clinic_id: clinic.id,
       p_doctor_id: doctor.id,
@@ -856,6 +896,11 @@ export async function bookPatientToken({ patient, clinic, doctor }) {
           doctor_availability: docAvail,
           doctorAvailability: docAvail,
           availability: docAvail,
+          averageConsultationMinutes: docAvg,
+          dutyStart: docDuty,
+          activeConsulting: false,
+          queue_position: record.queue_position ?? record.positionIndex ?? 0,
+          positionIndex: record.positionIndex ?? record.queue_position ?? 0,
           status: 'waiting',
           booked_at: record.issuedAt,
         });
@@ -863,32 +908,58 @@ export async function bookPatientToken({ patient, clinic, doctor }) {
       return fail(error.message || 'Failed to book token. Please try again.');
     }
 
-    return ok({
+    // Immediately fetch the exact same check_token_by_mobile queue state & active consulting state
+    let matchedCheck = null;
+    let lookups = { clinicsById: new Map(), clinicsByName: new Map(), doctorsById: new Map(), doctorsByName: new Map() };
+    let activeConsulting = false;
+
+    try {
+      const [checkRes, resolvedLookups, activeSet] = await Promise.all([
+        supabase.rpc('check_token_by_mobile', { p_mobile: cleanMobile }),
+        getClinicDoctorLookup(),
+        getActiveConsultingDoctorIds([doctor.id]),
+      ]);
+      lookups = resolvedLookups;
+      activeConsulting = activeSet.has(doctor.id);
+
+      if (!checkRes.error && Array.isArray(checkRes.data)) {
+        const expectedClinic = (data.clinic_name || clinic.name || '').trim().toLowerCase();
+        const expectedDoc = (data.doctor_name || doctor.name || '').trim().toLowerCase();
+        const candidates = checkRes.data.filter(
+          (t) =>
+            t.token_number === data.token_number &&
+            (!expectedClinic || String(t.clinic_name || '').trim().toLowerCase() === expectedClinic) &&
+            (!expectedDoc || String(t.doctor_name || '').trim().toLowerCase() === expectedDoc)
+        );
+        matchedCheck = candidates[candidates.length - 1] || checkRes.data.find((t) => t.token_number === data.token_number) || null;
+      }
+    } catch (syncErr) {
+      console.warn('[dbService] Post-booking queue sync notice:', syncErr);
+    }
+
+    const combinedRaw = {
+      ...(matchedCheck || {}),
       id: data.id,
       token_number: data.token_number,
-      tokenNumber: data.token_number,
+      status: matchedCheck?.status || 'waiting',
+      booking_type: matchedCheck?.booking_type || 'online',
+      booked_at: matchedCheck?.booked_at || data.booked_at || new Date().toISOString(),
+      patient_name: patient.name.trim(),
       clinic_id: clinic.id,
-      clinicId: clinic.id,
-      clinic_name: data.clinic_name || clinic.name,
-      clinicName: data.clinic_name || clinic.name,
-      clinic_place: data.clinic_place || clinicP,
-      clinicPlace: data.clinic_place || clinicP,
-      place: data.clinic_place || clinicP,
-      clinic_mobile: data.clinic_mobile || clinicM,
-      clinicMobile: data.clinic_mobile || clinicM,
+      clinic_name: matchedCheck?.clinic_name || data.clinic_name || clinic.name,
+      clinic_place: matchedCheck?.clinic_place || data.clinic_place || clinicP,
+      clinic_mobile: matchedCheck?.clinic_mobile || data.clinic_mobile || clinicM,
       doctor_id: doctor.id,
-      doctorId: doctor.id,
-      doctor_name: data.doctor_name || doctor.name,
-      doctorName: data.doctor_name || doctor.name,
-      doctor_spec: data.doctor_spec || docSpec,
-      doctorSpec: data.doctor_spec || docSpec,
-      specialization: data.doctor_spec || docSpec,
-      doctor_availability: data?.doctor_availability || docAvail,
-      doctorAvailability: data?.doctor_availability || docAvail,
-      availability: data?.doctor_availability || docAvail,
-      status: 'waiting',
-      booked_at: data.booked_at || new Date().toISOString(),
-    });
+      doctor_name: matchedCheck?.doctor_name || data.doctor_name || doctor.name,
+      doctor_spec: matchedCheck?.doctor_spec || data.doctor_spec || docSpec,
+      doctor_availability: matchedCheck?.doctor_availability || data?.doctor_availability || docAvail,
+      averageConsultationMinutes: docAvg,
+      dutyStart: docDuty,
+      activeConsulting,
+      queue_position: matchedCheck?.queue_position ?? 0,
+    };
+
+    return ok(normalizeTokenRecord(combinedRaw, lookups));
   }
 
   // Fallback if Supabase is not ready: delegate to localStorage helper
@@ -917,6 +988,11 @@ export async function bookPatientToken({ patient, clinic, doctor }) {
     doctor_availability: docAvail,
     doctorAvailability: docAvail,
     availability: docAvail,
+    averageConsultationMinutes: docAvg,
+    dutyStart: docDuty,
+    activeConsulting: false,
+    queue_position: record.queue_position ?? record.positionIndex ?? 0,
+    positionIndex: record.positionIndex ?? record.queue_position ?? 0,
     status: 'waiting',
     booked_at: record.issuedAt,
   });
@@ -968,9 +1044,18 @@ export async function getActiveTokensByMobile(mobile) {
   }
 
   // Normalize remote tokens and strictly filter out any completed or cancelled tokens
-  const normalizedList = rawRemote
+  let normalizedList = rawRemote
     .map(t => normalizeTokenRecord(t, lookups))
     .filter(t => t.status !== 'completed' && t.status !== 'cancelled');
+
+  // Enrich with activeConsulting state for each resolved doctor
+  if (remoteSuccess && normalizedList.length > 0) {
+    const activeSet = await getActiveConsultingDoctorIds(normalizedList.map(t => t.doctorId));
+    normalizedList = normalizedList.map(t => ({
+      ...t,
+      activeConsulting: activeSet.has(t.doctorId),
+    }));
+  }
 
   // If remote lookup succeeded, clean up any stale completed records in local storage
   if (remoteSuccess) {

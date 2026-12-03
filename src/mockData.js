@@ -72,36 +72,105 @@ export function generateTokenNumber() {
 // ─── Time range helper ────────────────────────────────────────────────────────
 /**
  * Returns a human-readable estimated time range string.
- * The range width shrinks as the position gets closer.
+ * Adapts gradually as queue position and consultation progress change,
+ * narrowing smoothly as the patient's turn approaches (15 min minimum, 60 min max cap).
  *
- * positionIndex: 0 = next patient, higher = further away.
- *
- * NOTE: This uses fixed mock ranges. The real adaptive algorithm
- * (using actual consultation duration history) will be added later.
+ * Accepts either a numeric positionIndex or an options object:
+ *   { patientsAhead, status, activeConsulting, avgConsultationMinutes, dutyStart, doctorAvailability, now }
  */
-export function getEstimatedTimeRange(positionIndex) {
-  const now = new Date();
+export function getEstimatedTimeRange(input = 0, maybeOptions = {}) {
+  const opts = (typeof input === 'object' && input !== null)
+    ? input
+    : { patientsAhead: input, ...(maybeOptions || {}) };
 
-  // Each slot is ~15 minutes on average (mock assumption)
-  const avgMinutes = 15;
-  const centreMinutes = positionIndex * avgMinutes;
+  const now = opts.now instanceof Date ? opts.now : new Date();
+  const status = String(opts.status || 'waiting').toLowerCase();
+  const patientsAhead = Math.max(0, Number(opts.patientsAhead ?? opts.queue_position ?? opts.positionIndex ?? 0) || 0);
+  const activeConsulting = Boolean(opts.activeConsulting);
+  const rawAvg = Number(
+    opts.avgConsultationMinutes ??
+    opts.averageConsultationMinutes ??
+    opts.average_consultation_minutes ??
+    10
+  );
+  const avgMinutes = Math.max(5, Math.min(30, Number.isFinite(rawAvg) && rawAvg > 0 ? rawAvg : 10));
+  const doctorAvailability = String(opts.doctorAvailability || 'available').toLowerCase();
 
-  // Range half-width: wider for farther slots, narrower for near slots
-  let halfWidth;
-  if (positionIndex <= 1)      halfWidth = 10;   // ±10 min  → 20-min window
-  else if (positionIndex <= 3) halfWidth = 20;   // ±20 min  → 40-min window
-  else                         halfWidth = 30;   // ±30 min  → 60-min window
+  // Anchor at now, or at dutyStart today if doctor is unavailable/yet to arrive and dutyStart is ahead
+  let anchorMs = now.getTime();
+  if (opts.dutyStart && typeof opts.dutyStart === 'string' && /^\d{2}:\d{2}/.test(opts.dutyStart)) {
+    const [hh, mm] = opts.dutyStart.slice(0, 5).split(':').map(Number);
+    if (Number.isFinite(hh) && Number.isFinite(mm)) {
+      const dutyToday = new Date(now);
+      dutyToday.setHours(hh, mm, 0, 0);
+      if (dutyToday.getTime() > anchorMs && doctorAvailability === 'unavailable') {
+        anchorMs = dutyToday.getTime();
+      }
+    }
+  }
 
-  const rawFrom = centreMinutes - halfWidth;
-  const fromMinutes = Math.max(0, rawFrom);
-  const toMinutes   = fromMinutes + (halfWidth * 2);
+  // Smooth effective queue load (active consultation ahead adds ~0.5 slot while waiting)
+  const isActiveTurn = status === 'called' || status === 'consulting';
+  const effectiveAhead = isActiveTurn ? 0 : patientsAhead + (activeConsulting ? 0.5 : 0);
 
-  const formatTime = (base, offset) => {
-    const d = new Date(base.getTime() + offset * 60000);
-    return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-  };
+  const rawCentreMinutes = effectiveAhead * avgMinutes;
+  // Gradual half-width: narrows smoothly toward 7.5 min (15-min window), capped at 30 min (60-min window)
+  const rawHalfWidth = Math.min(30, 7.5 + effectiveAhead * 3.75);
 
-  return `${formatTime(now, fromMinutes)} – ${formatTime(now, toMinutes)}`;
+  const rawFromMinutes = Math.max(0, rawCentreMinutes - rawHalfWidth);
+  const rawToMinutes = Math.min(
+    rawFromMinutes + 60,
+    Math.max(rawFromMinutes + 15, rawCentreMinutes + rawHalfWidth)
+  );
+
+  // Gentle 5-minute rounding after smooth minute calculation so small ticks never cause 10+ min jumps
+  const FIVE_MIN_MS = 5 * 60 * 1000;
+  const roundTo5Min = (ms) => Math.round(ms / FIVE_MIN_MS) * FIVE_MIN_MS;
+
+  const startMs = roundTo5Min(anchorMs + rawFromMinutes * 60000);
+  let endMs = roundTo5Min(anchorMs + rawToMinutes * 60000);
+
+  // Enforce window width between 15 min and 60 min after rounding
+  if (endMs - startMs < 15 * 60000) endMs = startMs + 15 * 60000;
+  if (endMs - startMs > 60 * 60000) endMs = startMs + 60 * 60000;
+
+  const formatMs = (ms) =>
+    new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+
+  return `${formatMs(startMs)} – ${formatMs(endMs)}`;
+}
+
+/**
+ * Shared wrapper so Booking Confirmation and Check Token always pass identical inputs
+ * to getEstimatedTimeRange().
+ */
+export function getTokenEstimatedTimeRange(record = {}, overrides = {}) {
+  const doctorAvail = String(
+    record.doctor_availability ||
+    record.doctorAvailability ||
+    record.availability ||
+    record.doctor?.availability ||
+    'available'
+  ).toLowerCase();
+
+  return getEstimatedTimeRange({
+    patientsAhead: record.queue_position ?? record.positionIndex ?? 0,
+    status: record.status || 'waiting',
+    activeConsulting: Boolean(record.activeConsulting ?? record.active_consulting),
+    avgConsultationMinutes:
+      record.averageConsultationMinutes ??
+      record.average_consultation_minutes ??
+      record.doctor?.averageConsultationMinutes ??
+      record.doctor?.average_consultation_minutes ??
+      10,
+    dutyStart:
+      record.dutyStart ||
+      record.duty_start ||
+      record.doctor?.dutyStart ||
+      record.doctor?.duty_start,
+    doctorAvailability: doctorAvail,
+    ...overrides,
+  });
 }
 
 // ─── Mock active tokens (for "Check Token" screen) ───────────────────────────

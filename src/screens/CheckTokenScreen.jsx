@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import { Search, Clock, MapPin, Phone, UserCircle, Hash, Loader2, AlertCircle } from 'lucide-react';
 import { getActiveTokensByMobile } from '../services/dbService';
-import { getEstimatedTimeRange } from '../mockData';
+import { getTokenEstimatedTimeRange } from '../mockData';
 import Card from '../components/Card';
 import Button from '../components/Button';
 import InputField from '../components/InputField';
@@ -154,9 +154,8 @@ function TokenResult({ record }) {
     return null;
   }
 
-  // Compute adaptive estimated time window based on queue position
-  const queuePos = record.queue_position ?? record.positionIndex ?? 0;
-  const timeRange = getEstimatedTimeRange(queuePos);
+  // Compute adaptive estimated time window using synchronized queue & doctor state
+  const timeRange = getTokenEstimatedTimeRange(record);
 
   const getStatusBadge = () => {
     switch (status) {

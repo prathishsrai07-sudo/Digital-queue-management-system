@@ -133,6 +133,12 @@ export default function App() {
     const newToken = {
       id: data.id,
       tokenNumber: data.token_number || data.tokenNumber,
+      status: data.status || 'waiting',
+      queue_position: data.queue_position ?? data.positionIndex ?? 0,
+      positionIndex: data.positionIndex ?? data.queue_position ?? 0,
+      activeConsulting: Boolean(data.activeConsulting),
+      averageConsultationMinutes: data.averageConsultationMinutes ?? doctor.averageConsultationMinutes ?? 10,
+      dutyStart: data.dutyStart || doctor.dutyStart || '09:00',
       clinic: {
         ...clinic,
         name: data.clinic_name || data.clinicName || clinic.name,
@@ -145,6 +151,8 @@ export default function App() {
         specialisation: data.doctor_spec || data.doctorSpec || data.specialization || doctor.specialisation || doctor.specialization,
         specialization: data.doctor_spec || data.doctorSpec || data.specialization || doctor.specialisation || doctor.specialization,
         availability: data.doctor_availability || data.doctorAvailability || doctor.availability,
+        averageConsultationMinutes: data.averageConsultationMinutes ?? doctor.averageConsultationMinutes ?? 10,
+        dutyStart: data.dutyStart || doctor.dutyStart || '09:00',
       },
       doctorAvailability: data.doctor_availability || data.doctorAvailability || doctor.availability,
       bookedAt: data.booked_at || data.issuedAt,
