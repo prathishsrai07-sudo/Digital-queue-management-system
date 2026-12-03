@@ -50,6 +50,7 @@ const _sessionCreatedDoctors = new Map();
 const _sessionCreatedClinics = new Map();
 const _clinicActiveOverrides = new Map();
 const _deletedClinicIds = new Set();
+const _deletedDoctorIds = new Set();
 
 // Load persistent overrides and session entities from localStorage if available
 try {
@@ -64,6 +65,11 @@ try {
       const parsed = JSON.parse(rawDeleted);
       if (Array.isArray(parsed)) parsed.forEach(id => _deletedClinicIds.add(id));
     }
+    const rawDeletedDocs = localStorage.getItem('sdqms_deleted_doctor_ids');
+    if (rawDeletedDocs) {
+      const parsed = JSON.parse(rawDeletedDocs);
+      if (Array.isArray(parsed)) parsed.forEach(id => _deletedDoctorIds.add(id));
+    }
     const rawClinics = localStorage.getItem('sdqms_session_created_clinics');
     if (rawClinics) {
       const parsed = JSON.parse(rawClinics);
@@ -72,10 +78,39 @@ try {
     const rawDocs = localStorage.getItem('sdqms_session_created_doctors');
     if (rawDocs) {
       const parsed = JSON.parse(rawDocs);
-      if (Array.isArray(parsed)) parsed.forEach(d => _sessionCreatedDoctors.set(d.id, d));
+      if (Array.isArray(parsed)) {
+        parsed.forEach(d => {
+          if (!_deletedDoctorIds.has(d.id)) _sessionCreatedDoctors.set(d.id, d);
+        });
+      }
     }
   }
 } catch (_) {}
+
+function cleanupDeletedDoctorCache(doctorId) {
+  if (!doctorId) return;
+  _sessionCreatedDoctors.delete(doctorId);
+  _deletedDoctorIds.add(doctorId);
+
+  for (const [cId, sc] of _sessionCreatedClinics.entries()) {
+    if (Array.isArray(sc.doctors) && sc.doctors.some(d => d.id === doctorId)) {
+      const updatedDocs = sc.doctors.filter(d => d.id !== doctorId);
+      _sessionCreatedClinics.set(cId, {
+        ...sc,
+        doctor_count: updatedDocs.length,
+        doctors: updatedDocs,
+      });
+    }
+  }
+
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('sdqms_deleted_doctor_ids', JSON.stringify(Array.from(_deletedDoctorIds)));
+      localStorage.setItem('sdqms_session_created_doctors', JSON.stringify(Array.from(_sessionCreatedDoctors.values())));
+      localStorage.setItem('sdqms_session_created_clinics', JSON.stringify(Array.from(_sessionCreatedClinics.values())));
+    }
+  } catch (_) {}
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CLINICS
@@ -186,7 +221,7 @@ export async function getClinics() {
         }
       });
 
-      const finalDoctors = Array.from(mergedMap.values());
+      const finalDoctors = Array.from(mergedMap.values()).filter(d => !_deletedDoctorIds.has(d.id));
       return {
         ...c,
         doctors: finalDoctors,
@@ -2170,13 +2205,14 @@ export async function adminListAllClinicsAndDoctors() {
 
     // Apply active overrides and merge session doctors
     const formatted = allMergedClinics.map(c => {
-      const existingDocs = c.doctors || [];
-      const sessionDocs = Array.from(_sessionCreatedDoctors.values()).filter(sd => sd.clinic_id === c.id);
+      const existingDocs = (c.doctors || []).filter(d => d && !_deletedDoctorIds.has(d.id));
+      const sessionDocs = Array.from(_sessionCreatedDoctors.values())
+        .filter(sd => sd.clinic_id === c.id && !_deletedDoctorIds.has(sd.id));
 
-      const mergedDocs = [...existingDocs];
+      const mergedDocs = existingDocs.map(d => ({ ...d, clinic_id: d.clinic_id || c.id }));
       sessionDocs.forEach(sd => {
         if (!mergedDocs.some(ed => ed.id === sd.id || ed.username === sd.username)) {
-          mergedDocs.push(sd);
+          mergedDocs.push({ ...sd, clinic_id: sd.clinic_id || c.id });
         }
       });
 
@@ -2637,41 +2673,48 @@ export async function adminCreateDoctorWithPassword(doctorData) {
 
 /**
  * adminDeleteDoctor(doctorId)
- * Permanently deletes doctor with cascading cleanup of tokens,
- * counters, clinic membership, and doctor record.
+ * Permanently deletes doctor via the SECURITY DEFINER RPC `admin_delete_doctor`,
+ * with cascading cleanup of tokens, counters, clinic membership, and doctor record.
  */
 export async function adminDeleteDoctor(doctorId) {
   if (!doctorId) return fail('Doctor ID is required.');
 
-  if (isSupabaseReady) {
-    // 1. Try calling the SECURITY DEFINER RPC
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(doctorId));
+
+  if (isSupabaseReady && isUuid) {
+    // 1. Call the SECURITY DEFINER RPC admin_delete_doctor
     const { data, error } = await supabase.rpc('admin_delete_doctor', {
       p_doctor_id: doctorId,
     });
 
     if (!error) {
-      _sessionCreatedDoctors.delete(doctorId);
-      return ok(data || { success: true, deleted_doctor_id: doctorId });
+      if (data === false || data?.success === false) {
+        return fail(data?.message || data?.error || 'Doctor could not be deleted or was not found.');
+      }
+      cleanupDeletedDoctorCache(doctorId);
+      return ok(data && typeof data === 'object' ? data : { success: true, deleted_doctor_id: doctorId });
     }
 
-    console.warn('[dbService] admin_delete_doctor RPC error, attempting cascading fallback:', error.message);
+    // Only attempt direct table fallback if the RPC does not exist in schema cache (PGRST202)
+    if (error.code !== 'PGRST202') {
+      console.error('[dbService] admin_delete_doctor RPC failed:', error);
+      return fail(error.message || 'Failed to delete doctor.');
+    }
 
-    // 2. Cascading table fallback
+    console.warn('[dbService] admin_delete_doctor RPC not found, attempting cascading fallback:', error.message);
+
+    // 2. Cascading table fallback (only when RPC is unavailable)
     try {
-      // Delete tokens referencing this doctor first (satisfies ON DELETE RESTRICT)
       await supabase.from('tokens').delete().eq('doctor_id', doctorId);
-      // Delete credentials referencing this doctor
       try { await supabase.from('doctor_credentials').delete().eq('doctor_id', doctorId); } catch (e) {}
-      // Delete daily token counters
       try { await supabase.from('token_counters').delete().eq('doctor_id', doctorId); } catch (e) {}
       try { await supabase.from('daily_token_counters').delete().eq('doctor_id', doctorId); } catch (e) {}
 
-      // Look up auth_user_id and clinic_id to clean clinic_members
       const { data: docData } = await supabase
         .from('doctors')
         .select('auth_user_id, clinic_id')
         .eq('id', doctorId)
-        .single();
+        .maybeSingle();
 
       if (docData?.auth_user_id && docData?.clinic_id) {
         await supabase
@@ -2686,15 +2729,15 @@ export async function adminDeleteDoctor(doctorId) {
         return fail(delErr.message || 'Failed to delete doctor.');
       }
 
-      _sessionCreatedDoctors.delete(doctorId);
+      cleanupDeletedDoctorCache(doctorId);
       return ok({ success: true, deleted_doctor_id: doctorId });
     } catch (e) {
       return fail(e.message || 'Failed to delete doctor.');
     }
   }
 
-  // Mock / session cache fallback
-  _sessionCreatedDoctors.delete(doctorId);
+  // Mock / local session-only fallback
+  cleanupDeletedDoctorCache(doctorId);
   return ok({ success: true, deleted_doctor_id: doctorId });
 }
 

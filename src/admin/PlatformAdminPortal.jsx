@@ -149,24 +149,7 @@ export default function PlatformAdminPortal() {
     const res = await adminListAllClinicsAndDoctors();
     setLoadingClinics(false);
     if (res?.data) {
-      setClinics(prev => {
-        return res.data.map(freshClinic => {
-          const prevClinic = prev.find(p => p.id === freshClinic.id);
-          const prevDocs = prevClinic?.doctors || [];
-          const freshDocs = freshClinic.doctors || [];
-          const mergedDocs = [...freshDocs];
-          prevDocs.forEach(pd => {
-            if (!mergedDocs.some(fd => fd.id === pd.id || fd.username === pd.username)) {
-              mergedDocs.push(pd);
-            }
-          });
-          return {
-            ...freshClinic,
-            doctor_count: mergedDocs.length,
-            doctors: mergedDocs,
-          };
-        });
-      });
+      setClinics(res.data);
     }
   }, []);
 
@@ -400,11 +383,12 @@ export default function PlatformAdminPortal() {
 
   const handleDeleteDoctor = async () => {
     if (!deleteDoctorTarget) return;
+    const target = deleteDoctorTarget;
 
     setDeleteSubmitting(true);
     setDeleteError('');
 
-    const res = await adminDeleteDoctor(deleteDoctorTarget.id);
+    const res = await adminDeleteDoctor(target.id);
     setDeleteSubmitting(false);
 
     if (res?.error) {
@@ -412,10 +396,12 @@ export default function PlatformAdminPortal() {
       return;
     }
 
-    // Immediately update local React state
+    // Immediately update local React state across clinics
+    const targetClinicId = target.clinic_id || target.clinicId;
     setClinics(prev => prev.map(c => {
-      if (c.id === deleteDoctorTarget.clinic_id) {
-        const updated = (c.doctors || []).filter(d => d.id !== deleteDoctorTarget.id);
+      const hasDoc = (c.doctors || []).some(d => d.id === target.id);
+      if (hasDoc || (targetClinicId && c.id === targetClinicId)) {
+        const updated = (c.doctors || []).filter(d => d.id !== target.id);
         return {
           ...c,
           doctor_count: updated.length,
@@ -425,7 +411,7 @@ export default function PlatformAdminPortal() {
       return c;
     }));
 
-    showFlash(`Doctor ${deleteDoctorTarget.name} has been deleted permanently.`);
+    showFlash(`Doctor ${target.name} has been deleted permanently.`);
     setDeleteDoctorTarget(null);
     await loadData();
   };
