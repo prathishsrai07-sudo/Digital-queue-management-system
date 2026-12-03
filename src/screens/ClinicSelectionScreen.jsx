@@ -12,11 +12,35 @@ import Card from '../components/Card';
 import Button from '../components/Button';
 import StepHeader from '../components/StepHeader';
 
-export default function ClinicSelectionScreen({ onBack, onSelectClinic }) {
+/**
+ * Returns true if a clinic's place matches the patient's entered place
+ * (case-insensitive substring or comma/space-split token match).
+ */
+function doesClinicMatchPlace(clinicPlace, enteredPlace) {
+  const normClinic = String(clinicPlace || '').trim().toLowerCase();
+  const normEntered = String(enteredPlace || '').trim().toLowerCase();
+  if (!normClinic || !normEntered) return false;
+
+  if (normClinic.includes(normEntered) || normEntered.includes(normClinic)) {
+    return true;
+  }
+
+  const enteredTokens = normEntered.split(/[\s,]+/).filter((t) => t.length >= 3);
+  const clinicTokens = normClinic.split(/[\s,]+/).filter((t) => t.length >= 3);
+
+  return (
+    enteredTokens.some((t) => normClinic.includes(t)) ||
+    clinicTokens.some((t) => normEntered.includes(t))
+  );
+}
+
+export default function ClinicSelectionScreen({ patient, patientPlace, onBack, onSelectClinic }) {
   const [clinics, setClinics] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState(null);
   const [query, setQuery]     = useState('');
+
+  const enteredPlace = (patientPlace ?? patient?.place ?? '').trim();
 
   const fetchClinics = async () => {
     setLoading(true);
@@ -43,11 +67,27 @@ export default function ClinicSelectionScreen({ onBack, onSelectClinic }) {
     );
   });
 
+  // Partition so clinics matching the patient's entered place appear first, preserving order
+  const matchingClinics = [];
+  const otherClinics = [];
+  for (const clinic of filtered) {
+    if (doesClinicMatchPlace(clinic.place, enteredPlace)) {
+      matchingClinics.push({ clinic, isPlaceMatch: true });
+    } else {
+      otherClinics.push({ clinic, isPlaceMatch: false });
+    }
+  }
+  const sortedClinics = [...matchingClinics, ...otherClinics];
+
   return (
     <Card>
       <StepHeader
         title="Select Clinic"
-        subtitle="Search by clinic name or location."
+        subtitle={
+          enteredPlace && matchingClinics.length > 0
+            ? `Showing clinics near "${enteredPlace}" first.`
+            : 'Search by clinic name or location.'
+        }
         onBack={onBack}
       />
 
@@ -88,7 +128,7 @@ export default function ClinicSelectionScreen({ onBack, onSelectClinic }) {
       ) : (
         /* ── Clinic List ─────────────────────────────────────── */
         <div className="flex flex-col gap-3">
-          {filtered.length === 0 ? (
+          {sortedClinics.length === 0 ? (
             <p className="text-center text-slate-400 py-8 text-sm">
               {query ? (
                 <>
@@ -100,24 +140,32 @@ export default function ClinicSelectionScreen({ onBack, onSelectClinic }) {
               )}
             </p>
           ) : (
-            filtered.map((clinic) => {
+            sortedClinics.map(({ clinic, isPlaceMatch }) => {
               const docCount = (clinic.doctors || []).length;
               return (
                 <button
                   key={clinic.id}
                   onClick={() => onSelectClinic(clinic)}
-                  className="
+                  className={`
                     flex items-center justify-between w-full text-left
-                    px-4 py-4 rounded-xl border border-slate-200
+                    px-4 py-4 rounded-xl border transition-all duration-150
                     hover:border-clinic-400 hover:bg-clinic-50
-                    active:bg-clinic-100 transition-all duration-150
-                    focus:outline-none focus:ring-2 focus:ring-clinic-400
-                  "
+                    active:bg-clinic-100 focus:outline-none focus:ring-2 focus:ring-clinic-400
+                    ${isPlaceMatch ? 'border-teal-300 bg-teal-50/30' : 'border-slate-200'}
+                  `}
                 >
                   <div className="flex flex-col gap-1 min-w-0 pr-2">
-                    <span className="font-semibold text-slate-800 text-base">
-                      {clinic.name}
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-slate-800 text-base">
+                        {clinic.name}
+                      </span>
+                      {isPlaceMatch && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200">
+                          <MapPin size={10} className="flex-shrink-0" />
+                          Near Your Place
+                        </span>
+                      )}
+                    </div>
                     <span className="flex items-center gap-1 text-slate-500 text-sm">
                       <MapPin size={13} className="flex-shrink-0" />
                       {clinic.place}

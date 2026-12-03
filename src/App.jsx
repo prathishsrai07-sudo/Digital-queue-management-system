@@ -182,6 +182,7 @@ export default function App() {
 
       {screen === SCREENS.CLINIC_SELECTION && (
         <ClinicSelectionScreen
+          patient={patient}
           onBack={() => goTo(SCREENS.PATIENT_DETAILS)}
           onSelectClinic={handleClinicSelect}
         />
