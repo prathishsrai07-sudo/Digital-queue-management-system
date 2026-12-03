@@ -5,10 +5,10 @@
  * Features:
  *   • Compact, high-impact hero header with 3 trust-pill badges
  *   • 2-Column Side-by-Side Bento Action Cards on Desktop
- *     - Left: Get Token with 3-step micro-list & Teal-to-Sky CTA button
- *     - Right: Check Token with 3-item preview & Indigo-Blue CTA button
+ *     - Left: Get Token with Teal-to-Sky CTA button
+ *     - Right: Check Token with Indigo-Blue CTA button
  */
-import { Ticket, Search, Clock, ShieldCheck, Sparkles, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { Ticket, Search, Clock, ShieldCheck, Sparkles, ArrowRight } from 'lucide-react';
 
 export default function HomeScreen({ onGetToken, onCheckToken }) {
   return (
@@ -63,22 +63,6 @@ export default function HomeScreen({ onGetToken, onCheckToken }) {
             <p className="text-slate-500 text-sm mt-1.5 leading-relaxed">
               Book a live consultation token in seconds with no account or pre-registration.
             </p>
-
-            {/* Clear 3-step micro-list */}
-            <div className="mt-6 pt-5 border-t border-slate-100 flex flex-col gap-2.5">
-              <div className="flex items-center gap-3 text-xs text-slate-700 font-medium">
-                <span className="w-5 h-5 rounded-full bg-teal-100 text-teal-800 text-[11px] font-bold flex items-center justify-center flex-shrink-0">1</span>
-                <span>Select active clinic and available doctor</span>
-              </div>
-              <div className="flex items-center gap-3 text-xs text-slate-700 font-medium">
-                <span className="w-5 h-5 rounded-full bg-teal-100 text-teal-800 text-[11px] font-bold flex items-center justify-center flex-shrink-0">2</span>
-                <span>Enter patient name & mobile number</span>
-              </div>
-              <div className="flex items-center gap-3 text-xs text-slate-700 font-medium">
-                <span className="w-5 h-5 rounded-full bg-teal-100 text-teal-800 text-[11px] font-bold flex items-center justify-center flex-shrink-0">3</span>
-                <span>Receive instant digital token & ETA window</span>
-              </div>
-            </div>
           </div>
 
           <div className="mt-8">
@@ -107,24 +91,8 @@ export default function HomeScreen({ onGetToken, onCheckToken }) {
 
             <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Check Token Status</h2>
             <p className="text-slate-500 text-sm mt-1.5 leading-relaxed">
-              Already have a token? Check your live queue position and estimated window.
+              Already have a token? Check your live token status and estimated window.
             </p>
-
-            {/* Clear 3-item preview */}
-            <div className="mt-6 pt-5 border-t border-slate-100 flex flex-col gap-2.5">
-              <div className="flex items-center gap-3 text-xs text-slate-700 font-medium">
-                <CheckCircle2 size={16} className="text-indigo-600 flex-shrink-0" />
-                <span>Live Status & currently serving token</span>
-              </div>
-              <div className="flex items-center gap-3 text-xs text-slate-700 font-medium">
-                <CheckCircle2 size={16} className="text-indigo-600 flex-shrink-0" />
-                <span>Clinic location & assigned doctor details</span>
-              </div>
-              <div className="flex items-center gap-3 text-xs text-slate-700 font-medium">
-                <CheckCircle2 size={16} className="text-indigo-600 flex-shrink-0" />
-                <span>Dynamic estimated consultation window</span>
-              </div>
-            </div>
           </div>
 
           <div className="mt-8">
